@@ -153,4 +153,4 @@ This is the complete list of Tekton TEPs:
 |[TEP-0163](0163-profilebased-dynamic-compute-resources-for-steps.md) | Profile-Based Dynamic Compute Resources for Steps | proposed | 2025-09-01 |
 |[TEP-0164](0164-tekton-kueue-integration.md) | Tekton Kueue Integration | implemented | 2026-08-25 |
 |[TEP-0193](0193-tekton-artifacts-oci-storage.md) | Tekton Artifacts OCI Storage | proposed | 2026-10-13 |
-|[TEP-0195](0195-inplace-operator-upgrades.md) | In-Place Operator Upgrades | proposed | 2026-10-12 |
+|[TEP-0195](0195-inplace-operator-upgrades.md) | In-Place Operator Upgrades | proposed | 2026-12-15 |

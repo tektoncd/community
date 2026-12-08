@@ -2,7 +2,7 @@
 status: proposed
 title: In-Place Operator Upgrades
 creation-date: '2026-10-12'
-last-updated: '2026-10-12'
+last-updated: '2026-12-15'
 authors:
 - '@aThorp96'
 collaborators:
@@ -165,22 +165,37 @@ manifests but are absent from the new version remain on the cluster. The
 current delete-all approach handles this implicitly. In-place upgrades need
 explicit cleanup, sometimes referred to as computing the "source gap".
 
+The list of resources to clean up must be persisted on the cluster. Once
+the InstallerSet's manifests are replaced, the old manifests are gone, so
+an in-memory snapshot would be lost if the operator restarts while waiting
+for the new resources to become ready. To survive restarts, each
+TektonInstallerSet continuously tracks its current dependent objects in
+`status.dependents` as a list of keys, e.g. `[<namespace>/]<kind>/<name>`
+(namespace omitted for cluster-scoped resources).
+
 Algorithm:
 
-1. Before updating the InstallerSet, snapshot its current `Spec.Manifests`
-   (the old version's resources)
-2. Update the InstallerSet with the new version's manifests
-3. Compute orphans: resources in the old manifest set but not in the new,
-   keyed by `(Group, Kind, Namespace, Name)`
-4. Delete orphans, excluding:
+1. Before updating the InstallerSet's manifests, move `status.dependents`
+   to `status.previousDependents`
+2. Update the InstallerSet with the new version's manifests; regenerate
+   `status.dependents` as the InstallerSet reconciler applies the new
+   resources
+3. Remove from `status.previousDependents` any key also present in the
+   regenerated `status.dependents` — those resources still exist and are
+   not orphans
+4. As a post-upgrade step, once the InstallerSet update succeeds and the
+   new resources are confirmed ready, delete the remaining keys in
+   `status.previousDependents` from the cluster, excluding:
    - CRDs (user workload data — TaskRuns, PipelineRuns, etc.)
    - PVCs
    - Namespaces
-5. Log each deleted resource for auditability
+5. Clear `status.previousDependents` only once cleanup succeeds, and log
+   each deleted resource for auditability
 
-This cleanup runs after the InstallerSet update succeeds and the new
-resources are confirmed ready, ensuring the upgrade is not left in a partial
-state.
+Because the pending cleanup list is persisted on the InstallerSet itself,
+an operator restart at any point during the upgrade — including while
+waiting for new resources to become ready — resumes cleanup on the next
+reconcile rather than leaving orphans behind.
 
 ### Feature Flag
 
@@ -276,8 +291,9 @@ the current downtime scenario.
 
 In-place apply followed by orphan cleanup should work for any version gap.
 The new manifests represent the desired end state regardless of how many
-versions are skipped. The orphan cleanup diffs old vs new without needing to
-know intermediate versions.
+versions are skipped. The orphan cleanup compares the persisted
+`status.previousDependents` against the regenerated `status.dependents`
+without needing to know intermediate versions.
 
 ### Rollback
 
@@ -307,7 +323,7 @@ without per-component changes.
 ### Simplicity
 
 The core change is small: routing version mismatches through an existing,
-well-tested code path, plus a manifest diff for cleanup. Users are not
+well-tested code path, plus persisted dependent tracking for cleanup. Users are not
 required to learn new concepts; the upgrade becomes transparent. The
 behavior change is expressed as a single boolean field on an existing CR, and
 the default preserves today's semantics.
@@ -339,8 +355,8 @@ admission or event processing during upgrades.
 
 In-place patching reduces API server load compared to delete-and-recreate
 (fewer object creations, no garbage collection cascades). The orphan cleanup
-adds a manifest diff computation per InstallerSet, which is negligible
-relative to reconciliation cost. TaskRun and PipelineRun execution is
+adds maintenance of a dependents list in each InstallerSet's status,
+which is negligible relative to reconciliation cost. TaskRun and PipelineRun execution is
 unaffected except for the removal of upgrade-induced webhook outages.
 
 ### Risks and Mitigations
@@ -352,8 +368,8 @@ unaffected except for the removal of upgrade-induced webhook outages.
   non-functional. The window is strictly shorter than today's downtime
   window.
 - **Orphaned resources**: without cleanup, retired resources accumulate.
-  Mitigation: explicit orphan cleanup with CRDs and Namespaces excluded, and
-  per-resource deletion logging for auditability.
+  Mitigation: explicit orphan cleanup with CRDs, PVCs, and Namespaces
+  excluded, and per-resource deletion logging for auditability.
 - **Reconcile loops**: stale version metadata could cause repeated upgrade
   attempts. Mitigation: `updateSet()` updates the `ReleaseVersionKey` label
   as part of the in-place update.
@@ -413,7 +429,10 @@ during implementation if direct TektonConfig reads prove problematic.
 
 - TektonInstallerSets are updated in place when the feature flag is enabled, but deleted and recreated when the feature flag is disabled
 - Orphan cleanup correctly identifies resources to delete
-- Orphan cleanup excludes CRDs and Namespaces
+- Orphan cleanup excludes CRDs, PVCs, and Namespaces
+- Orphan cleanup survives an operator restart mid-upgrade:
+  `status.previousDependents` persists across the restart and is cleared
+  only after cleanup succeeds
 
 **Integration tests:**
 
